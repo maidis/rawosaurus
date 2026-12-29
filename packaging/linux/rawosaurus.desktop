@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=rawosaurus
+Comment=Amiga planar RAW image to PNG converter
+Exec=rawosaurus
+Icon=rawosaurus
+Categories=Graphics;2DGraphics;RasterGraphics;
+Terminal=false
+StartupNotify=true

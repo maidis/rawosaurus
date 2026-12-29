@@ -25,6 +25,15 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+## Releases (GitHub Actions)
+
+Cross-platform builds and unit tests run automatically on every push/PR (`.github/workflows/ci.yml`). Pushing a version tag triggers `.github/workflows/release.yml` to build, test, package, and publish a GitHub Release with `SHA256SUMS.txt` for Windows (`.zip`), macOS Universal (`.dmg`), and Linux (`.AppImage`):
+
+```bash
+git tag v0.3.0
+git push origin v0.3.0
+```
+
 ## Similar projects
 
 - [Maptapper](http://codetapper.com/amiga/maptapper/)

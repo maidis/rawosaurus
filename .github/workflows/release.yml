@@ -1,0 +1,204 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Package (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-22.04
+            qt_arch: linux_gcc_64
+            artifact_id: linux-x86_64
+          - name: macOS Universal
+            os: macos-latest
+            qt_arch: clang_64
+            artifact_id: macos-universal
+          - name: Windows x64
+            os: windows-latest
+            qt_arch: win64_msvc2022_64
+            artifact_id: windows-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="dev-${GITHUB_SHA::7}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgl1-mesa-dev \
+            libvulkan-dev \
+            libxcb-cursor0 \
+            libxkbcommon-x11-0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-render-util0 \
+            libxcb-xinerama0
+
+      - name: Install Qt 6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: ${{ matrix.qt_arch }}
+          cache: true
+
+      - name: Configure CMake (Linux)
+        if: runner.os == 'Linux'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_PREFIX_PATH="${{ env.QT_ROOT_DIR }}"
+
+      - name: Configure CMake (macOS Universal)
+        if: runner.os == 'macOS'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_PREFIX_PATH="${{ env.QT_ROOT_DIR }}"
+
+      - name: Configure CMake (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -A x64 -DCMAKE_PREFIX_PATH="${{ env.QT_ROOT_DIR }}"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build -C Release --output-on-failure -V
+
+      # ------------------------------------------------------------------
+      # Windows packaging (.zip via windeployqt)
+      # ------------------------------------------------------------------
+      - name: Package Windows (.zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $stageDir = "dist/rawosaurus"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          Copy-Item "build/Release/rawosaurus.exe" -Destination $stageDir
+          Copy-Item "LICENSE" -Destination $stageDir
+          Copy-Item "README.md" -Destination $stageDir
+
+          $windeployqt = Join-Path $env:QT_ROOT_DIR "bin/windeployqt.exe"
+          & $windeployqt --release --no-translations --compiler-runtime "$stageDir/rawosaurus.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+          $zipPath = "release-out/rawosaurus-$version-windows-x64.zip"
+          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipPath -Force
+
+      # ------------------------------------------------------------------
+      # macOS packaging (.dmg via macdeployqt + ad-hoc codesign)
+      # ------------------------------------------------------------------
+      - name: Package macOS (.dmg)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          MACDEPLOYQT="${QT_ROOT_DIR}/bin/macdeployqt"
+
+          "$MACDEPLOYQT" build/rawosaurus.app -always-overwrite
+          codesign --force --deep --sign - build/rawosaurus.app
+
+          mkdir -p dmg_root release-out
+          cp -R build/rawosaurus.app dmg_root/
+          ln -s /Applications dmg_root/Applications
+
+          hdiutil create \
+            -volname "rawosaurus" \
+            -srcfolder dmg_root \
+            -ov \
+            -format UDZO \
+            "release-out/rawosaurus-${VERSION}-macos-universal.dmg"
+
+      # ------------------------------------------------------------------
+      # Linux packaging (.AppImage via linuxdeploy + linuxdeploy-plugin-qt)
+      # ------------------------------------------------------------------
+      - name: Package Linux (.AppImage)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+
+          DESTDIR="${PWD}/AppDir" cmake --install build --config Release
+          install -Dm644 packaging/linux/rawosaurus.desktop \
+            AppDir/usr/share/applications/rawosaurus.desktop
+          install -Dm644 packaging/linux/rawosaurus.png \
+            AppDir/usr/share/icons/hicolor/256x256/apps/rawosaurus.png
+
+          mkdir -p tools release-out
+          curl -fSL -o tools/linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fSL -o tools/linuxdeploy-plugin-qt-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x tools/linuxdeploy-x86_64.AppImage tools/linuxdeploy-plugin-qt-x86_64.AppImage
+
+          export PATH="${PWD}/tools:${PATH}"
+          export QMAKE="${QT_ROOT_DIR}/bin/qmake"
+          export LDAI_OUTPUT="rawosaurus-${VERSION}-linux-x86_64.AppImage"
+          export OUTPUT="$LDAI_OUTPUT"
+
+          ./tools/linuxdeploy-x86_64.AppImage \
+            --appdir AppDir \
+            --desktop-file AppDir/usr/share/applications/rawosaurus.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/rawosaurus.png \
+            --plugin qt \
+            --output appimage
+
+          mv -v rawosaurus-*.AppImage release-out/
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rawosaurus-${{ matrix.artifact_id }}
+          path: release-out/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*

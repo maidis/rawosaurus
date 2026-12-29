@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(rawosaurus
-    VERSION 0.2.0
+    VERSION 0.3.0
     DESCRIPTION "Amiga planar RAW image to PNG converter"
     LANGUAGES CXX
 )
