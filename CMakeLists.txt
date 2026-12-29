@@ -17,6 +17,18 @@ set(CMAKE_AUTORCC ON)
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core Gui Widgets)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Gui Widgets)
 
+# Workaround for QTBUG-137687: modern macOS SDKs removed the legacy AGL framework,
+# while older Qt 6 CMake packages may still add AGL to WrapOpenGL::WrapOpenGL.
+if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
+    get_target_property(_wrap_gl_libs WrapOpenGL::WrapOpenGL INTERFACE_LINK_LIBRARIES)
+    if(_wrap_gl_libs)
+        list(FILTER _wrap_gl_libs EXCLUDE REGEX "(^|/)AGL(\\.framework)?$|^-framework AGL$")
+        set_target_properties(WrapOpenGL::WrapOpenGL PROPERTIES
+            INTERFACE_LINK_LIBRARIES "${_wrap_gl_libs}"
+        )
+    endif()
+endif()
+
 # Core Amiga decoder library (GUI-independent for easy testing and reuse)
 add_library(rawosaurus_core STATIC
     src/amigadecoder.h
